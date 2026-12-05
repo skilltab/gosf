@@ -15,7 +15,7 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 ## 执行流程
 
 1. **确认范围和基线**：定位目标函数、调用方、现有测试和项目的 Go/lint 版本。多模块仓库先确认目标模块或 `go.work`。遇到复杂路径，先梳理成功、失败和有副作用的分支；条件允许时运行相关测试，区分已有失败与新回归。
-2. **选择最小改动**：优先使用提前返回、清晰命名和职责拆分。只为实际存在的变化点提取接口，不引入无用的包装层。不要手改生成文件；如果必须调整生成结果，先定位源模板或生成器。
+2. **选择最小改动**：按下文的分支规则组织控制流，使用清晰命名和职责拆分。只为实际存在的变化点提取接口，不引入无用的包装层。不要手改生成文件；如果必须调整生成结果，先定位源模板或生成器。
 3. **保护行为**：优先复用已有测试；缺少关键覆盖时，按需补成功、边界和错误路径的回归测试。适合时用表驱动测试，断言业务结果和错误契约，不绑定私有实现细节。
 4. **验证并交付**：按下文运行格式化、测试和 lint。复查 diff，只保留任务相关变更；说明改了什么、验证结果和剩余风险。
 
@@ -23,7 +23,13 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 
 - 对于复杂逻辑，按职责拆成所属结构体的未导出方法。辅助逻辑即使不访问实例状态，也归入负责该行为的结构体。避免为缩短行数把紧密相关的逻辑任意切碎。
 - 函数和方法默认不超过 **80 行**（从声明到闭合花括号，含空行和注释；项目已有计数方式时以其为准）。接近上限先检查是否混入独立职责；强拆会割裂完整逻辑时，保留并说明原因。
-- 函数内已有初始值且类型可直接推断时，优先 `:=`。需要零值、显式类型、在更外层作用域声明或包级声明时，使用 `var`。改写声明时检查 `:=` 是否遮蔽外层的 `err`、命名结果或其他变量。
+- **函数和方法中的局部变量只要能等价声明，就必须使用 `:=`**。需要零值时直接用相应类型的零值初始化，例如 `decoded := ""`。需要保留特定类型时，可用显式转换，例如 `limit := int64(0)`。只有 Go 语法要求使用 `var`（如包级变量），或无法用 `:=` 保持原有类型、作用域和初始化行为时，才保留 `var`。改写时检查 `err`、命名结果等同名变量是否被遮蔽，给已有变量赋值时使用 `=`。
+
+### 签名换行与参数分组
+
+- **函数和方法的声明行不超过 120 个字符时保持单行，超过 120 个字符才换行。** 按格式化后的单行写法计数，从 `func` 算到开花括号 `{`，包含接收者、方法名、参数、返回值和空格。`collectUsagePayload` 应写成 `func (s *Responses) collectUsagePayload(payload map[string]json.RawMessage, final bool) {`。
+- 换行时，将职责相近的参数排在同一组，组与组之间空一行。依照原有参数顺序划分连续的组，保持调用契约。多行参数列表的最后一个参数也要加逗号。
+- 多行签名的重要参数可以单独占一行，并用 `参数名 类型, // 注释` 说明用途或约束。保持单行的签名可在声明上方说明重要参数。
 
 ## 最小可见性与包归属
 
@@ -54,28 +60,96 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 
 ## 分支与循环
 
-- 先处理参数校验、错误和空结果；循环中可用 `continue` 跳过无关项，让主路径保持浅层。调整顺序前确认不会改变求值时机、错误优先级或副作用。
+- **函数和方法内的控制流嵌套最多两层。** 从函数体内第一层 `if`、`for`、`switch` 或 `select` 开始计数，同一条 `if` / `else if` / `else` 链算一层。应用下述压平方式后仍超过两层时，按职责拆分方法。
+- **优先使用同级的多路分支压平嵌套。** 互斥路径优先写成一条 `if` / `else if` / `else` 链。合并条件时，保持原有的匹配优先级、短路求值和副作用。例如，访问指针字段前先判断指针非 `nil`。
+- **当取反能让主路径更直接时，优先取反以减少嵌套。** 对空输入等使后续处理无法继续的前置条件，用取反后的条件提前 `return`。在循环中用 `continue` 跳过无需处理的项。
+- **函数或方法末尾只有少量条件性操作时，优先用正向 `if`。** 无返回值时让函数自然结束。使用命名返回且已有回退值时，若失败路径只需保留回退值，优先用 `if value, err := ...; err == nil` 更新结果，最后共用一次裸 `return`。多条路径共用末尾操作时，把输入准备和状态写入放在同级分支中，保持原有求值顺序和副作用。
+- **无返回值的函数或方法在末尾处理互斥结果时，优先把相邻的提前返回合并为 `if` / `else if` / `else`。** 例如，错误分支记录日志，成功分支执行业务操作，两条路径执行后都自然结束。用正向条件圈定需要执行的路径，让无需处理的情况自然结束。前置条件失败会跳过多个后续处理阶段时，仍可使用守卫分支。改写时逐条核对原本会执行的语句及执行顺序，尤其是后续共享的状态写入、日志和清理操作。
 - 默认用 `if` / `else if` / `else` 表达不同条件；同一个值有多项候选、需要类型分派，或 `switch` 能避免重复求值并更清晰时，保留或使用 `switch`。
-- 控制流嵌套超过 **3 层** 时，优先通过守卫分支或职责拆分降低复杂度。不通过重复判断、共享可变状态或扩大函数签名来换取更浅的缩进。
+
+下面的方法用同级分支选取错误消息，再判断是否写入错误状态。异常对象只解析一次，两个判断都在函数体的第一层。签名超过 `120` 个字符，将事件数据和输出参数分成两组。
+
+```go
+func (d *Direct) handleResponseError(
+	event string,
+	payload map[string]json.RawMessage,
+	data string,
+
+	closeable *bool, // 识别到上游错误时设为 true
+	err *error,
+) {
+	exception := d.responseErrorPayload(payload)
+	message := data
+	if exception != nil && exception.Message != "" {
+		message = exception.Message
+	} else if exception != nil {
+		message = "上游服务返回错误"
+	}
+
+	if exception != nil || event == "error" {
+		*closeable = true
+		*err = connection.NewErrorf("上游返回错误：%s", message)
+	}
+}
+```
+
+`collectUsagePayload` 先检查是否有可解码的数据，再用末尾的分支链组织解析失败和计费操作。解析成功且计费已启用时才创建用量对象。
+
+```go
+func (r *Responses) collectUsagePayload(payload map[string]json.RawMessage, final bool) {
+	raw, exists := payload["usage"]
+	if !exists {
+		raw, exists = r.rawObject(payload["response"])["usage"]
+	}
+	if !exists || string(raw) == "null" {
+		return
+	}
+
+	parsed := new(openai.Usage)
+	if err := json.Unmarshal(raw, parsed); err != nil {
+		r.logger.Warn("解析用量数据出错", field.Error(err))
+	} else if r.billing != nil {
+		data := usage.NewOpenai(parsed)
+		if final {
+			r.billing.Finalize(data)
+		} else {
+			r.billing.Collect(data)
+		}
+	}
+}
+```
 
 ## 返回与空行
 
 - 同一代码块内，若 `return` 前已有其他语句，默认在其前面留一空行；若 `return` 是块内第一条语句（如单行守卫分支或只有一条语句的函数），不额外留空行。具体以项目的 `nlreturn` 配置为准。不要为制造空行而重复判断或挪动副作用。
-- 只有一个 `return` 时，优先不命名结果。多个返回点时，可在结果名能解释其含义、函数足够短且赋值路径清楚的情况下优先使用命名结果。采用这种写法时，先赋值再用裸 `return`；如果读者必须跨多个分支追踪结果，改用非命名结果和显式返回。
-- 改写前检查命名结果的零值、部分成功结果，以及 `defer` 是否读取或修改结果；不能为了统一写法改变调用方看到的值。
+- 守卫分支结束后，如果接下来的语句开始新的处理阶段，用空行分隔，例如分开解码、合并和编码。紧接操作的错误检查与该操作放在同一段。
+- **有多个 `return` 的函数或方法默认使用命名返回**，即使只返回一个值。只有一处 `return` 时，优先使用非命名结果。若因项目约定、行为兼容或结果赋值难以追踪而保留多处显式返回，在交付说明中给出具体原因。
+- 使用命名返回时，按各路径的返回契约给结果变量赋值，并使用裸 `return`。改写前检查结果的零值、部分成功结果和 `defer` 对结果的读写。校验失败应返回零值时，先用局部变量承接可能失败的操作，校验通过后再赋给命名结果。
 
-示例：守卫块内不用增添空行，主路径的 `return` 与赋值分隔：
+下面的方法在校验通过后才给 `event` 赋值，因此守卫分支返回空字符串。
 
 ```go
-func (sc *serverConfig) portNumber() (port uint16, err error) {
-	value, err := strconv.ParseUint(sc.rawPort, 10, 16)
-	if err != nil {
+func (d *Direct) payloadEventType(payload map[string]json.RawMessage) (event string) {
+	kind := payload["type"]
+	decoded := ""
+	if len(kind) == 0 || json.Unmarshal(kind, &decoded) != nil || strings.ContainsAny(decoded, "\r\n") {
 		return
 	}
-	port = uint16(value)
+	event = decoded
 
 	return
 }
+```
+
+`restoreCompletedTools` 先把 `restored` 初始化为 `data`。末尾仅在编码成功时更新它，并保留编码前对 `payload` 的写入。
+
+```go
+payload["response"] = encodedResponse
+if encodedFrame, err := json.Marshal(payload); err == nil {
+	restored = string(encodedFrame)
+}
+
+return
 ```
 
 ## 错误、资源与并发
@@ -95,6 +169,15 @@ func (sc *serverConfig) portNumber() (port uint16, err error) {
 
 ## 版本记录
 
+- v1.14 明确无返回值方法末尾的互斥结果优先合并为多路分支。
+- v1.13 规定签名的 120 字符换行阈值、参数分组和行尾注释格式。
+- v1.12 补充命名返回的末尾条件赋值规则，以及处理阶段之间的空行约定。
+- v1.11 优先使用多路分支或条件取反压平嵌套。
+- v1.10 将控制流嵌套上限设为两层，并补充同级分支示例。
+- v1.9 补充无返回值函数末尾的条件性操作规则，保留各分支的共享副作用。
+- v1.8 要求局部变量能等价声明时必须使用 `:=`。
+- v1.7 明确前置守卫与无返回值函数末尾互斥分支的写法。
+- v1.6：明确多处返回默认使用命名返回，保留显式返回时须说明原因。
 - v1.5 增加结构体定义文件的命名规则。
 - v1.4：补充接收者命名、指针优先和业务逻辑归属结构体的规则。
 - v1.3：补充最小可见性原则与实现结构体的 `internal` 包归属规则。
