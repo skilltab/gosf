@@ -1,6 +1,6 @@
 ---
 name: gosf
-description: 按工程化约定重构和审查 Go 代码，降低函数复杂度与嵌套、统一返回和错误处理，并用项目现有的测试和 golangci-lint 验证行为没有意外变化。适用于整理旧代码、拆分长函数、清理代码异味和修复 lint 告警。
+description: 按工程化约定重构和审查 Go 代码，降低函数复杂度、消除函数和方法内的控制流嵌套、统一返回和错误处理，并用项目现有的测试和 golangci-lint 验证行为没有意外变化。适用于整理旧代码、拆分长函数、清理代码异味和修复 lint 告警。
 ---
 
 # Go 工程化重构
@@ -17,7 +17,7 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 1. **确认范围和基线**：定位目标函数、调用方、现有测试和项目的 `Go` / `lint` 版本。多模块仓库先确认目标模块或 `go.work`。遇到复杂路径，先梳理成功、失败和有副作用的分支；条件允许时运行相关测试，区分已有失败与新回归。
 2. **选择最小改动**：按下文的分支规则组织控制流，使用清晰命名和职责拆分。只为实际存在的变化点提取接口，不引入无用的包装层。不要手改生成文件；如果必须调整生成结果，先定位源模板或生成器。
 3. **保护行为**：优先复用已有测试；缺少关键覆盖时，按需补成功、边界和错误路径的回归测试。适合时用表驱动测试，断言业务结果和错误契约，不绑定私有实现细节。
-4. **验证并交付**：按下文运行格式化、测试和 `lint`。复查 `diff`，只保留任务相关变更；说明改了什么、验证结果和剩余风险。
+4. **验证并交付**：按下文运行格式化、测试和 `lint`。复查 `diff`，确认改动范围内的函数和方法均无控制流嵌套，只保留任务相关变更，并说明改动、验证结果和剩余风险。
 
 ## 函数结构与声明
 
@@ -60,11 +60,15 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 
 ## 分支与循环
 
-- **函数和方法内的控制流嵌套最多两层。** 从函数体内第一层 `if`、`for`、`switch` 或 `select` 开始计数，同一条 `if` / `else if` / `else` 链算一层。应用下述压平方式后仍超过两层时，按职责拆分方法。
-- **优先使用同级的多路分支压平嵌套。** 互斥路径优先写成一条 `if` / `else if` / `else` 链。合并条件时，保持原有的匹配优先级、短路求值和副作用。例如，访问指针字段前先判断指针非 `nil`。
-- **当取反能让主路径更直接时，优先取反以减少嵌套。** 对空输入等使后续处理无法继续的前置条件，用取反后的条件提前 `return`。在循环中用 `continue` 跳过无需处理的项。
+**同一函数或方法内禁止控制流嵌套。** `if`、`for`（含 `range`）、`switch` 和 `select` 的主体或分支内均禁止再写这些控制流结构。同级控制流可以连续出现，同一条 `if` / `else if` / `else` 链算一层。
+
+发现嵌套时，按以下顺序处理。
+
+1. **先尝试对条件取反，整理为同级的多路 `if` 分支。** 互斥路径用 `if` / `else if` / `else` 表达，无法继续处理的前置条件可用取反后的守卫提前 `return`。保留原有的匹配优先级、短路求值和副作用。
+2. **仍有嵌套时，按职责将部分逻辑提取为所属结构体的未导出方法。** 原位置调用该方法，调用方和提取出的每个方法都应保持控制流平坦。循环内的判断可提取到方法中，由顶层循环条件或项目已有的遍历接口决定是否继续。
+
 - **分支体直接返回时，体内只能有一条 `return` 语句。** 适用于 `if`、`else if`、`else` 及 `switch`、`select` 的各个 `case` 或 `default`。需要先赋值、记录日志或清理资源时，可将 `return` 移到分支结构之后由各路径共用，或在保持原求值顺序和副作用的前提下重组控制流。
-- **分支体直接用 `break` 退出循环或用 `continue` 跳过本次迭代时，体内只能有对应的一条 `break` 或 `continue` 语句。** 同一条件下需要先处理再跳转时，在原位置将条件求值一次并保存为布尔变量。先用一个 `if` 执行处理，再紧跟一个同级 `if` 复用该变量并执行跳转。保留处理顺序和跳转目标。
+- **分支体直接用 `break` 或 `continue` 跳转时，体内只能有对应的一条语句。** 重组循环时保留原有的处理顺序、迭代范围和退出条件。
 - **分支体使用 `fallthrough` 时，体内只能有一条 `fallthrough` 语句。** 它只能直接写在表达式 `switch` 的非末尾分支中。若原分支在跳转前还有其他操作，改为显式复用下一分支的处理逻辑，保持原来的执行顺序和副作用。原本通过 `fallthrough` 进入下一分支的路径应跳过该分支的匹配条件求值。
 - **函数或方法末尾只有少量条件性操作时，优先用正向 `if`。** 无返回值时让函数自然结束。使用命名返回且已有回退值时，若失败路径只需保留回退值，优先用 `if value, err := ...; err == nil` 更新结果，最后共用一次裸 `return`。多条路径共用末尾操作时，把输入准备和状态写入放在同级分支中，保持原有求值顺序和副作用。
 - **无返回值的函数或方法在末尾处理互斥结果时，优先把相邻的提前返回合并为 `if` / `else if` / `else`。** 例如，错误分支记录日志，成功分支执行业务操作，两条路径执行后都自然结束。用正向条件圈定需要执行的路径，让无需处理的情况自然结束。前置条件失败会跳过多个后续处理阶段时，仍可使用守卫分支。改写时逐条核对原本会执行的语句及执行顺序，尤其是后续共享的状态写入、日志和清理操作。
@@ -96,7 +100,7 @@ func (d *Direct) handleResponseError(
 }
 ```
 
-`collectUsagePayload` 先检查是否有可解码的数据，再用末尾的分支链组织解析失败和计费操作。解析成功且计费已启用时才创建用量对象。
+`collectUsagePayload` 用同级分支处理解析失败和计费入口，再把计费方式的选择提取到 `collectParsedUsage`。解析成功且计费已启用时才创建用量对象。
 
 ```go
 func (r *Responses) collectUsagePayload(payload map[string]json.RawMessage, final bool) {
@@ -112,27 +116,39 @@ func (r *Responses) collectUsagePayload(payload map[string]json.RawMessage, fina
 	if err := json.Unmarshal(raw, parsed); err != nil {
 		r.logger.Warn("解析用量数据出错", field.Error(err))
 	} else if r.billing != nil {
-		data := usage.NewOpenai(parsed)
-		if final {
-			r.billing.Finalize(data)
-		} else {
-			r.billing.Collect(data)
-		}
+		r.collectParsedUsage(parsed, final)
+	}
+}
+
+func (r *Responses) collectParsedUsage(parsed *openai.Usage, final bool) {
+	data := usage.NewOpenai(parsed)
+	if !final {
+		r.billing.Collect(data)
+	} else {
+		r.billing.Finalize(data)
 	}
 }
 ```
 
-遇到第一条内容为空的工具消息时，先处理请求，再退出循环。两个同级的 `if` 复用当次迭代的判断结果。需要先处理再跳过本次迭代时，同样将 `continue` 放在第二个 `if` 中。
+在支持 `slices` 标准库的项目中，`Normalize` 用 `slices.ContainsFunc` 查找第一条内容为空的工具消息，并在命中后处理一次请求。
 
 ```go
-for _, item := range request.Messages {
-	empty := item.Role == openai.ChatMessageRoleTool && item.Content == ""
-	if empty {
+func (c *Completions) Normalize(_ context.Context, from any) (to any, err error) {
+	to = from
+	request, ok := from.(*openai.ChatCompletionRequest)
+	if !ok {
+		return
+	}
+
+	if slices.ContainsFunc(request.Messages, c.isEmptyToolMessage) {
 		to, err = c.normalizeEmptyToolResults(request)
 	}
-	if empty {
-		break
-	}
+
+	return
+}
+
+func (c *Completions) isEmptyToolMessage(item openai.ChatCompletionMessage) bool {
+	return item.Role == openai.ChatMessageRoleTool && item.Content == ""
 }
 ```
 
@@ -186,6 +202,7 @@ return
 
 ## 版本记录
 
+- v1.19 禁止函数和方法内的控制流嵌套，明确先取反并平铺分支，再按职责提取方法。
 - v1.18 将单语句分支规则扩展到 `fallthrough`。
 - v1.17 将 `break` 的单语句分支规则扩展到 `continue`。
 - v1.16 规定退出循环的分支体只能包含一条 `break` 语句，并补充同条件的处理与退出示例。
