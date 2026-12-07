@@ -19,6 +19,7 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 3. **保护行为**：为改动中的非简单功能编写或更新对应的单元测试，见下文「单元测试」。
 4. **验证并交付**：按下文运行格式化、测试和 `lint`。复查 `diff`，确认改动范围内没有控制流嵌套。
    逐一检查每个直接 `return` 的分支，确认其分支体只有这一条语句，并检查每个函数或方法的返回次数。
+   检查改动范围内所有创建新值指针的位置是否优先使用 `new(T)`，并检查结构体的字段分组和构造初始化空行。
    检查需要补测试的 Go 源码文件与单元测试文件是否一一对应。只保留任务相关变更，并说明改动、验证结果和剩余风险。
 
 ## 函数结构与声明
@@ -33,6 +34,11 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 - 换行时，将职责相近的参数排在同一组，组与组之间空一行。依照原有参数顺序划分连续的组，保持调用契约。多行参数列表的最后一个参数也要加逗号。
 - 多行签名的重要参数可以单独占一行，并用 `参数名 类型, // 注释` 说明用途或约束。保持单行的签名可在声明上方说明重要参数。
 
+## 创建值的指针
+
+- **在任何位置创建新值并取得其指针时，优先使用 `new(T)`。** 适用于包级初始化、构造函数、普通函数、方法和回调。
+- `new(T)` 创建 `T` 的零值。需要非零初值时，分配后再初始化，保留原有初值、求值顺序和副作用。
+
 ## 最小可见性与包归属
 
 - **方法默认不导出**。仅在其他包确实需要调用，或必须满足含导出方法的接口契约时才导出。结构体、字段和构造函数也遵循最小可见性：没有跨包使用需求就不导出；不要预先暴露字段或添加访问方法。
@@ -46,6 +52,46 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 - **接收者名称取结构体名中每个单词的首字母**，统一用小写。同一结构体的所有方法使用相同的接收者名。连续大写的缩写按一个单词处理，例如 `Client` 用 `c`，`orderService` 用 `os`，`HTTPClient` 用 `hc`。
 - **优先使用指针接收者**，例如 `(hc *HTTPClient)`。修改已有值接收者时，先确认接口实现、调用方和副本语义仍然兼容。
 - **包级函数仅用于构造结构体和满足 Go 工具链的入口要求**。构造函数可用 `NewClient` 或 `newClient` 等名称。工具链入口包括 `main`、`init` 和由 `go test` 发现的测试入口。其余逻辑均声明为所属结构体的方法，包括包内辅助逻辑。
+
+### 字段分组与构造初始化
+
+- **结构体字段按职责分组，组间空一行。** 例如将外部依赖和解析器分别成组，同组字段连续声明。
+- **创建实例后，按字段声明的分组和组内顺序逐项赋值，组间空一行。** 确保依赖在首次使用前完成赋值。
+- 构造函数中依赖实例状态的回调优先实现为结构体的未导出方法，注册实例的方法值。
+  从闭包迁移时，核对捕获值与字段读取的时机，保持回调行为。
+
+```go
+// 配置控制器负责处理配置请求。
+type Configuration struct {
+	cc   *console.Configuration
+	time *callback.Time
+
+	gp core.StringParser[entity.Configuration, configuration.GetRsp]
+	dp core.StringParser[entity.Configuration, configuration.DeleteRsp]
+}
+
+func newConfiguration(cc *console.Configuration, time *callback.Time) *Configuration {
+	ctrl := new(Configuration)
+	ctrl.cc = cc
+	ctrl.time = time
+
+	ctrl.gp = core.NewStringParser[entity.Configuration, configuration.GetRsp]().Callback(ctrl.setResponse).Build()
+	ctrl.dp = core.NewStringParser[entity.Configuration, configuration.DeleteRsp]().Build()
+
+	return ctrl
+}
+
+func (c *Configuration) setResponse(
+	_ context.Context, from *entity.Configuration, rsp *configuration.GetRsp, _ ...string,
+) error {
+	rsp.Value = from.Value
+	if rsp.Value == nil {
+		rsp.Value = make(map[string]any)
+	}
+
+	return c.time.Set(&from.Model, &rsp.Time)
+}
+```
 
 ## 方法排序
 
@@ -237,6 +283,8 @@ return
 
 版本号从 `0.0.1` 开始，每次从最右位加一。每位取值为 `0` 到 `9`，满十归零并向左进一位，例如 `0.0.9 → 0.1.0`、`0.9.9 → 1.0.0`。
 
+- `0.2.5` 将创建新值指针时优先使用 `new(T)` 的规则扩展到所有位置，并同步更新交付检查。
+- `0.2.4` 明确构造函数优先使用 `new`，字段与赋值按职责分组并空行分隔，补充回调示例。
 - `0.2.3` 允许简单功能不新增单元测试，保留需要测试时的文件一一对应规则。
 - `0.2.2` 要求为新增或修改的 Go 源码编写单元测试，并检查源码与测试文件一一对应。
 - `0.2.1` 明确分支单语句规则优先于命名返回和空行约定，补充正反示例和交付检查。
