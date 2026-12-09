@@ -32,7 +32,7 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 
 ### 签名换行与参数分组
 
-- **函数和方法的声明行不超过 120 个字符时保持单行，超过 120 个字符才换行。** 按格式化后的单行写法计数，从 `func` 算到开花括号 `{`，包含接收者、方法名、参数、返回值和空格。`collectUsagePayload` 应写成 `func (s *Responses) collectUsagePayload(payload map[string]json.RawMessage, final bool) {`。
+- **函数和方法的声明行不超过 120 个字符时保持单行，超过 120 个字符才换行。** 按格式化后的单行写法计数，从 `func` 算到开花括号 `{`，包含接收者、方法名、参数、返回值和空格。例如 `func (sb *scoreBoard) collectScores(raw json.RawMessage, final bool) {` 保持单行。
 - 换行时，将职责相近的参数排在同一组，依照原有参数顺序划分连续的组，保持调用契约。分组数量不超过两组时，组间不加空行；超过两组时，才在各组之间各空一行。多行参数列表的最后一个参数也要加逗号。
 
 ```go
@@ -197,81 +197,79 @@ func (c *Configuration) setResponse(
 - **无返回值的函数或方法在末尾处理互斥结果时，优先把相邻的提前返回合并为 `if` / `else if` / `else`。** 例如，错误分支记录日志，成功分支执行业务操作，两条路径执行后都自然结束。用正向条件圈定需要执行的路径，让无需处理的情况自然结束。前置条件失败会跳过多个后续处理阶段时，仍可使用守卫分支。改写时逐条核对原本会执行的语句及执行顺序，尤其是后续共享的状态写入、日志和清理操作。
 - 默认用 `if` / `else if` / `else` 表达不同条件；同一个值有多项候选、需要类型分派，或 `switch` 能避免重复求值并更清晰时，保留或使用 `switch`。
 
-下面的方法用同级分支选取错误消息，再判断是否写入错误状态。异常对象只解析一次，两个判断都在函数体的第一层。签名超过 `120` 个字符，将事件数据和输出参数分成两组。
+温室读数示例用同级分支选择提示文案，再根据通知开关决定是否写入提示。
 
 ```go
-func (d *Direct) handleResponseError(
-	event string,
-	payload map[string]json.RawMessage,
-	data string,
+type greenhouseReading struct {
+	frost      bool
+	overheated bool
+}
 
-	closeable *bool, // 识别到上游错误时设为 true
-	err *error,
-) {
-	exception := d.responseErrorPayload(payload)
-	message := data
-	if exception != nil && exception.Message != "" {
-		message = exception.Message
-	} else if exception != nil {
-		message = "上游服务返回错误"
+func (gr *greenhouseReading) updateNotice(enabled bool, notice *string) {
+	message := ""
+	if gr.frost {
+		message = "温度过低"
+	} else if gr.overheated {
+		message = "温度过高"
 	}
 
-	if exception != nil || event == "error" {
-		*closeable = true
-		*err = connection.NewErrorf("上游返回错误：%s", message)
+	if enabled && message != "" {
+		*notice = message
 	}
 }
 ```
 
-`collectUsagePayload` 用同级分支处理解析失败和计费入口，再把计费方式的选择提取到 `collectParsedUsage`。解析成功且计费已启用时才创建用量对象。
+计分板示例用守卫跳过空输入，用同级分支处理解码结果，并把暂存或发布分数的选择交给未导出方法。
 
 ```go
-func (r *Responses) collectUsagePayload(payload map[string]json.RawMessage, final bool) {
-	raw, exists := payload["usage"]
-	if !exists {
-		raw, exists = r.rawObject(payload["response"])["usage"]
-	}
-	if !exists || string(raw) == "null" {
+type scoreBoard struct {
+	pending   int
+	published int
+
+	lastError error
+}
+
+func (sb *scoreBoard) collectScores(raw json.RawMessage, final bool) {
+	if len(raw) == 0 || string(raw) == "null" {
 		return
 	}
 
-	parsed := new(openai.Usage)
-	if ue := json.Unmarshal(raw, parsed); ue != nil {
-		r.logger.Warn("解析用量数据出错", field.Error(ue))
-	} else if r.billing != nil {
-		r.collectParsedUsage(parsed, final)
+	score := 0
+	if ue := json.Unmarshal(raw, &score); ue != nil {
+		sb.lastError = ue
+	} else if score >= 0 {
+		sb.recordScore(score, final)
 	}
 }
 
-func (r *Responses) collectParsedUsage(parsed *openai.Usage, final bool) {
-	data := usage.NewOpenai(parsed)
-	if !final {
-		r.billing.Collect(data)
+func (sb *scoreBoard) recordScore(score int, final bool) {
+	if final {
+		sb.published = score
 	} else {
-		r.billing.Finalize(data)
+		sb.pending = score
 	}
 }
 ```
 
-在支持 `slices` 标准库的项目中，`Normalize` 用 `slices.ContainsFunc` 查找第一条内容为空的工具消息，并在命中后处理一次请求。
+瓷砖验收示例用 `slices.ContainsFunc` 判断是否有裂纹，发现裂纹后将整批瓷砖标为待复检。该示例适用于 Go 1.21 及以后版本。
 
 ```go
-func (c *Completions) Normalize(_ context.Context, from any) (to any, err error) {
-	to = from
-	request, ok := from.(*openai.ChatCompletionRequest)
-	if !ok {
-		return
-	}
-
-	if slices.ContainsFunc(request.Messages, c.isEmptyToolMessage) {
-		to, err = c.normalizeEmptyToolResults(request)
-	}
-
-	return
+type tile struct {
+	cracked bool
 }
 
-func (c *Completions) isEmptyToolMessage(item openai.ChatCompletionMessage) bool {
-	return item.Role == openai.ChatMessageRoleTool && item.Content == ""
+type tileBatch struct {
+	needsReview bool
+}
+
+func (tb *tileBatch) inspect(tiles []tile) {
+	if slices.ContainsFunc(tiles, tb.isCracked) {
+		tb.needsReview = true
+	}
+}
+
+func (tb *tileBatch) isCracked(item tile) bool {
+	return item.cracked
 }
 ```
 
@@ -398,6 +396,7 @@ return
 
 版本号从 `0.0.1` 开始，每次从最右位加一。每位取值为 `0` 到 `9`，满十归零并向左进一位，例如 `0.0.9 → 0.1.0`、`0.9.9 → 1.0.0`。
 
+- `0.3.8` 将分支与循环章节中的三段项目示例替换为虚构示例，并更新相关签名示例。
 - `0.3.7` 规定非空 `map` 字面量的键值对逐行书写，补充单个键值对的示例。
 - `0.3.6` 规定 `if` 中的局部错误变量发生命名冲突时，逐字母扩展调用名称前缀。
 - `0.3.5` 规定 `if` 和 `else if` 初始化语句中的局部错误变量按调用名称的首字母加 `e` 命名，并同步更新示例。
