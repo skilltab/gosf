@@ -46,6 +46,10 @@ func (c *Configuration) Get(
 
 - 多行签名的重要参数可以单独占一行，并用 `参数名 类型, // 注释` 说明用途或约束。保持单行的签名可在声明上方说明重要参数。
 
+## 标识符命名
+
+- **项目自有 Go 标识符中的 `ID` 统一写作 `Id`**，例如 `Id`、`UserId`、`getById`；未导出标识符以该词开头时用 `id`，例如 `id`、`idGenerator`。外部接口和既有公开契约沿用原有拼写。
+
 ## 映射类型注释
 
 - **声明 `map` 类型时，用中文块注释分别说明键和值的含义。** 书写格式为 `map[K/* 键注释 */]V/* 值注释 */`，例如 `map[uint64/* 用户编号 */]string/* 用户姓名 */`。
@@ -59,14 +63,14 @@ func (c *Configuration) Get(
 
 ```go
 request := new(Request)
-request.ID = id
+request.Id = id
 
-c.send(request.ID)
+c.send(request.Id)
 ```
 
 ```go
 request := new(Request)
-c.send(request.ID)
+c.send(request.Id)
 ```
 
 ## 最小可见性与包归属
@@ -251,6 +255,49 @@ func (c *Completions) isEmptyToolMessage(item openai.ChatCompletionMessage) bool
 }
 ```
 
+### 查询结果校验
+
+- **查询结果的互斥路径按查询错误、记录缺失、记录身份或归属不符、其他业务约束不符、成功的顺序处理。**
+  保留输入守卫，用同一条 `if` / `else if` / `else` 链消费查询结果。前面的分支已经排除某种情况时，后面的分支省略对应的重复条件。
+  按契约将返回同一错误的条件合并，例如用 `||` 合并记录编号与账户不符的判断。所有失败条件均已覆盖时，末尾 `else` 直接设置成功结果。
+- 按目标方法的契约处理查询未命中和字段不匹配。纯重构保留各路径原有的返回值和错误。用户要求补齐错误时，复用项目已有的错误构造方法，并验证受影响路径的返回值和错误。
+
+下例的目标契约约定，查无记录返回 `Nodata`，记录编号或账户不符返回 `Nonownership`。
+原实现中查询未命中或记录编号不同会返回 `(nil, nil)`，采用此契约时这两条路径会返回对应错误。
+
+```go
+func (c *Configuration) getById(
+	ctx context.Context,
+	id, account uint64,
+	typ constant.ConfigurationType,
+) (result *entity.Configuration, err error) {
+	if id == 0 || !c.matchesType(typ) {
+		return
+	}
+
+	configuration := new(entity.Configuration)
+	configuration.Id = id
+	configuration.Account = account
+	configuration.Type = typ
+
+	if exists, ge := c.dc.Get(ctx, configuration); ge != nil {
+		err = c.error.GetData(c.name, id, ge)
+	} else if !exists {
+		err = c.error.Nodata(c.name, id)
+	} else if configuration.Id != id || configuration.Account != account {
+		err = c.error.Nonownership(c.name, account, configuration.Account)
+	} else if typ != constant.ConfigurationTypeUnknown && configuration.Type != typ {
+		err = c.error.Exception(
+			"配置不符合要求", constant.CodeConfigurationTypeNotCorrect, field.New("type", configuration.Type),
+		)
+	} else {
+		result = configuration
+	}
+
+	return
+}
+```
+
 ## 返回与空行
 
 - 函数或方法最外层的 `return` 前已有语句时，按项目的 `nlreturn` 配置留空行，默认留一空行。
@@ -331,6 +378,8 @@ return
 
 版本号从 `0.0.1` 开始，每次从最右位加一。每位取值为 `0` 到 `9`，满十归零并向左进一位，例如 `0.0.9 → 0.1.0`、`0.9.9 → 1.0.0`。
 
+- `0.3.4` 规定项目自有 Go 标识符中的 `ID` 写作 `Id`，并同步更新示例。
+- `0.3.3` 规定查询结果的分支顺序和重复条件的化简方式，补充 `getByID` 示例并标明错误契约变更。
 - `0.3.2` 明确构造初始化须保留字段定义顺序和组间空行，补充结构体字面量示例和交付检查。
 - `0.3.1` 规定构造函数默认未导出，优先直接返回结构体字面量；仅字段需要引用当前实例时先创建实例再赋值，并禁止使用命名返回值。
 - `0.3.0` 规定签名参数分组超过两组时才在组间空行。
