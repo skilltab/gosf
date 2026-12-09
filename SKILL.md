@@ -236,26 +236,24 @@ func (c *Completions) isEmptyToolMessage(item openai.ChatCompletionMessage) bool
 - 函数或方法最外层的 `return` 前已有语句时，按项目的 `nlreturn` 配置留空行，默认留一空行。
   分支中的 `return` 是唯一语句，紧接分支头下一行。保留原有求值顺序和副作用。
 - 守卫分支结束后，如果接下来的语句开始新的处理阶段，用空行分隔，例如分开解码、合并和编码。紧接操作的错误检查与该操作放在同一段。
-- **优先共用一处 `return`，每个函数或方法最多三处。** 只有一处 `return` 时，优先使用非命名结果。保留多处时默认使用命名结果。
-- 当前结果已符合该分支的返回契约时，可以使用裸 `return`。必须提前返回且需要构造返回值时，直接在 `return` 中给出结果，命名结果也适用。
-  改写前检查结果的零值、部分成功结果和 `defer` 对结果的读写。
-  校验失败应返回零值时，先用局部变量承接可能失败的操作，校验通过后再赋给命名结果。
+- **优先共用一处 `return`，每个函数或方法最多三处。** 使用命名结果时，所有 `return` 都必须是裸 `return`；需要返回非零值或错误时，先赋给命名结果，再裸 `return`。检查结果零值、部分成功结果及 `defer` 对结果的读写。
+- 保留清晰的守卫分支；不要仅为合并 `return` 而改成 `if/else`。命名结果的默认值符合守卫分支的返回契约时，直接裸 `return`。需要构造非零返回结果时，先赋值再裸 `return`。
+- 校验失败应返回零值时，先用局部变量承接可能失败的操作，校验通过后再赋给命名结果。
 
-下面的守卫分支违规，删除空行后仍有赋值和返回两条语句。
+例如，类型不匹配时返回命名结果的零值，保留守卫分支并使用裸 `return`：
 
 ```go
-if result == nil {
-	err = c.error.Nodata(c.name, id)
+func (c *Configuration) Add(
+	ctx context.Context, configuration *entity.Configuration[bo.ContextConfig],
+) (affected int64, err error) {
+	if !c.matchesType(configuration.Type) {
+		return
+	}
+
+	configuration.Type = c.typ
+	affected, err = c.engine.Context(ctx).Table(c.table).Insert(configuration)
 
 	return
-}
-```
-
-需要保留这个提前返回时，按原有契约显式返回。
-
-```go
-if result == nil {
-	return nil, c.error.Nodata(c.name, id)
 }
 ```
 
