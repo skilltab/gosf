@@ -50,6 +50,19 @@ func (c *Configuration) Get(
 
 - **项目自有 Go 标识符中的 `ID` 统一写作 `Id`**，例如 `Id`、`UserId`、`getById`；未导出标识符以该词开头时用 `id`，例如 `id`、`idGenerator`。外部接口和既有公开契约沿用原有拼写。
 
+- **在 `if` 或 `else if` 的初始化语句中用 `:=` 接收调用返回的错误时，用被调用函数或方法名的首字母小写加 `e` 命名。** 例如 `Gets` 的错误变量为 `ge`，`Parses` 的错误变量为 `pe`。需要向外返回该错误时，将它赋给外层的命名返回值 `err`。
+- **名称冲突时，依次将调用名称的第二、第三个字母转为小写并追加到前缀，直到名称可用。** 每次保留此前缀中的字母，并将 `e` 放在末尾。例如 `Parses` 先尝试 `pe`，若已占用则尝试 `pae`，仍有冲突则尝试 `pare`。
+
+```go
+if results, total, ge := c.cc.Gets(ctx, &req.Pagination, req.Account, req.Type); ge != nil {
+	err = ge
+} else if configurations, pe := c.gp.Parses(ctx, results); pe != nil {
+	err = pe
+} else {
+	rsp = paging.NewStack(total, &req.Pagination, configurations)
+}
+```
+
 ## 映射类型注释
 
 - **声明 `map` 类型时，用中文块注释分别说明键和值的含义。** 书写格式为 `map[K/* 键注释 */]V/* 值注释 */`，例如 `map[uint64/* 用户编号 */]string/* 用户姓名 */`。
@@ -173,7 +186,7 @@ func (c *Configuration) setResponse(
   这条规则优先于命名返回和空行约定。分支需要先赋值、记录日志或清理资源时，优先用同级分支共用末尾的 `return`，必要时按职责提取方法。
 - **分支体直接用 `break` 或 `continue` 跳转时，体内只能有对应的一条语句。** 重组循环时保留原有的处理顺序、迭代范围和退出条件。
 - **分支体使用 `fallthrough` 时，体内只能有一条 `fallthrough` 语句。** 它只能直接写在表达式 `switch` 的非末尾分支中。若原分支在跳转前还有其他操作，改为显式复用下一分支的处理逻辑，保持原来的执行顺序和副作用。原本通过 `fallthrough` 进入下一分支的路径应跳过该分支的匹配条件求值。
-- **函数或方法末尾只有少量条件性操作时，优先用正向 `if`。** 无返回值时让函数自然结束。使用命名返回且已有回退值时，若失败路径只需保留回退值，优先用 `if value, err := ...; err == nil` 更新结果，最后共用一次裸 `return`。多条路径共用末尾操作时，把输入准备和状态写入放在同级分支中，保持原有求值顺序和副作用。
+- **函数或方法末尾只有少量条件性操作时，优先用正向 `if`。** 无返回值时让函数自然结束。使用命名返回且已有回退值时，若失败路径只需保留回退值，优先用 `if value, le := load(); le == nil` 更新结果，最后共用一次裸 `return`。多条路径共用末尾操作时，把输入准备和状态写入放在同级分支中，保持原有求值顺序和副作用。
 - **无返回值的函数或方法在末尾处理互斥结果时，优先把相邻的提前返回合并为 `if` / `else if` / `else`。** 例如，错误分支记录日志，成功分支执行业务操作，两条路径执行后都自然结束。用正向条件圈定需要执行的路径，让无需处理的情况自然结束。前置条件失败会跳过多个后续处理阶段时，仍可使用守卫分支。改写时逐条核对原本会执行的语句及执行顺序，尤其是后续共享的状态写入、日志和清理操作。
 - 默认用 `if` / `else if` / `else` 表达不同条件；同一个值有多项候选、需要类型分派，或 `switch` 能避免重复求值并更清晰时，保留或使用 `switch`。
 
@@ -216,8 +229,8 @@ func (r *Responses) collectUsagePayload(payload map[string]json.RawMessage, fina
 	}
 
 	parsed := new(openai.Usage)
-	if err := json.Unmarshal(raw, parsed); err != nil {
-		r.logger.Warn("解析用量数据出错", field.Error(err))
+	if ue := json.Unmarshal(raw, parsed); ue != nil {
+		r.logger.Warn("解析用量数据出错", field.Error(ue))
 	} else if r.billing != nil {
 		r.collectParsedUsage(parsed, final)
 	}
@@ -343,7 +356,7 @@ func (d *Direct) payloadEventType(payload map[string]json.RawMessage) (event str
 
 ```go
 payload["response"] = encodedResponse
-if encodedFrame, err := json.Marshal(payload); err == nil {
+if encodedFrame, me := json.Marshal(payload); me == nil {
 	restored = string(encodedFrame)
 }
 
@@ -378,6 +391,8 @@ return
 
 版本号从 `0.0.1` 开始，每次从最右位加一。每位取值为 `0` 到 `9`，满十归零并向左进一位，例如 `0.0.9 → 0.1.0`、`0.9.9 → 1.0.0`。
 
+- `0.3.6` 规定 `if` 中的局部错误变量发生命名冲突时，逐字母扩展调用名称前缀。
+- `0.3.5` 规定 `if` 和 `else if` 初始化语句中的局部错误变量按调用名称的首字母加 `e` 命名，并同步更新示例。
 - `0.3.4` 规定项目自有 Go 标识符中的 `ID` 写作 `Id`，并同步更新示例。
 - `0.3.3` 规定查询结果的分支顺序和重复条件的化简方式，补充 `getByID` 示例并标明错误契约变更。
 - `0.3.2` 明确构造初始化须保留字段定义顺序和组间空行，补充结构体字面量示例和交付检查。
