@@ -11,6 +11,7 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 - 仅要求审查时，给出问题位置、影响和建议，不修改代码。用户只要求修复特定问题时，不借机重构无关模块。
 - 重构默认保持可观察行为。除非另有要求，不改变公开 API、错误匹配结果、对外数据格式、操作顺序、并发语义或资源生命周期。发现疑似缺陷时，先说明证据和影响，不把行为修复混入纯重构。
 - 优先遵循目标项目的 `AGENTS.md`、`go.mod`、`CI`、`lint` 配置和已有约定。本 `Skill` 的风格默认值不覆盖项目规则，也不构成新增依赖或修改配置的授权。
+- 本文件的代码示例只使用虚构类型、字段和场景，不复制目标仓库的业务代码；示例用于说明规则，不保证可直接运行。
 
 ## 执行流程
 
@@ -33,14 +34,15 @@ description: 按工程化约定重构和审查 Go 代码，降低函数复杂度
 ### 签名换行与参数分组
 
 - **函数和方法的声明行不超过 120 个字符时保持单行，超过 120 个字符才换行。** 按格式化后的单行写法计数，从 `func` 算到开花括号 `{`，包含接收者、方法名、参数、返回值和空格。例如 `func (sb *scoreBoard) collectScores(raw json.RawMessage, final bool) {` 保持单行。
-- **参数按重要程度优先、逻辑关联性其次排序。** 先放决定方法主要行为的核心参数，再放身份、上下文和选项等辅助参数；同一重要程度内，按业务逻辑将强相关参数连续排列。表达同一组业务数据的参数必须放在同组，不因类型不同而拆分；例如 `owner`、`kind` 和 `values` 同属一次配置写入，应连续排列，年月日等共同表达一个日期的参数也必须同组。
-- 换行时，保持参数顺序和调用契约；只有职责独立的参数组之间才插入空行，不得为了凑组数拆开强相关参数。修改已有公开方法时，不为格式排序改变公开 API；如确需调整顺序，先确认所有调用方、接口实现和兼容性。多行参数列表的最后一个参数也要加逗号。
+- **参数按重要程度优先、逻辑关联性其次排序。** 遵循 Go API 约定的固定位置参数（例如 `context.Context`）优先放在约定位置；其余参数先放决定方法主要行为的核心参数，再放身份和选项等辅助参数。同一重要程度内，按业务逻辑将强相关参数连续排列。表达同一组业务数据的参数必须放在同组，不因类型不同而拆分；例如一次传感器采样的 `deviceId`、`sampleKind` 和 `values` 应连续排列，年月日等共同表达一个日期的参数也必须同组。
+- 新增签名按上述规则排序；仅为换行时保持原参数顺序。已有签名只有在不破坏公开 API、接口实现和调用语义时才可重排，并须同步检查、更新所有调用方。只有职责独立的参数组之间才插入空行，不得为了凑组数拆开强相关参数。多行参数列表的最后一个参数也要加逗号。
 
 ```go
-func (s *settings) add(
+func (s *sensorSettings) add(
 	ctx context.Context,
 
-	owner uint64, kind settingKind, values map[string]any,
+	deviceId uint64, sampleKind sampleKind,
+	values map[string] /* 采样名称 */ any /* 采样值 */,
 ) {
 }
 
@@ -57,17 +59,17 @@ func (c *calendar) date(
 
 - **项目自有 Go 标识符中的 `ID` 统一写作 `Id`**，例如 `Id`、`UserId`、`getById`；未导出标识符以该词开头时用 `id`，例如 `id`、`idGenerator`。外部接口和既有公开契约沿用原有拼写。
 
-- **在 `if` 或 `else if` 的初始化语句中用 `:=` 接收调用返回的错误时，用被调用函数或方法名的首字母小写加 `e` 命名。** 例如 `Gets` 的错误变量为 `ge`，`Parses` 的错误变量为 `pe`。需要向外返回该错误时，将它赋给外层的命名返回值 `err`；不得在短声明中再次声明 `err`，以免遮蔽命名返回值。
-- **名称冲突时，依次将调用名称的第二、第三个字母转为小写并追加到前缀，直到名称可用。** 每次保留此前缀中的字母，并将 `e` 放在末尾。例如 `Parses` 先尝试 `pe`，若已占用则尝试 `pae`，仍有冲突则尝试 `pare`。
+- **在 `if` 或 `else if` 的初始化语句中用 `:=` 接收调用返回的错误时，用被调用函数或方法名的首字母小写加 `e` 命名。** 例如 `Read` 的错误变量为 `re`，`Parse` 的错误变量为 `pe`。需要向外返回该错误时，将它赋给外层的命名返回值 `err`；不得在短声明中再次声明 `err`，以免遮蔽命名返回值。
+- **名称冲突时，依次将调用名称的第二、第三个字母转为小写并追加到前缀，直到名称可用。** 每次保留此前缀中的字母，并将 `e` 放在末尾。例如 `Parse` 先尝试 `pe`，若已占用则尝试 `pae`，仍有冲突则尝试 `pare`。
 - **调用结果只用于后续条件或该分支时，优先放入 `if` 初始化语句，不要先在外层赋值再检查。** 需要赋给命名返回值时，使用按调用名生成的局部错误变量，再显式赋给命名结果。若结果必须在 `if` 语句外继续使用，才在外层声明或赋值。
 
 ```go
-if results, total, ge := c.cc.Gets(ctx, &req.Pagination, req.Account, req.Type); ge != nil {
-	err = ge
-} else if configurations, pe := c.gp.Parses(ctx, results); pe != nil {
+if samples, total, re := observatory.Read(ctx, stationId, sampleKind); re != nil {
+	err = re
+} else if readings, pe := observatory.Parse(samples); pe != nil {
 	err = pe
 } else {
-	rsp = paging.NewStack(total, &req.Pagination, configurations)
+	result = newReadingPage(total, readings)
 }
 ```
 
@@ -79,8 +81,8 @@ if results, total, ge := c.cc.Gets(ctx, &req.Pagination, req.Account, req.Type);
 - **非空 `map` 字面量一律换行，每个键值对单独起一行，即使只有一个键值对。** 在每个键值对末尾加逗号，右花括号另起一行。
 
 ```go
-value = map[string] /* 配置项 */ any /* 配置值 */ {
-	"compact": *req.Compact,
+settings := map[string] /* 传感器设置名 */ any /* 设置值 */ {
+	"samplingEnabled": true,
 }
 ```
 
@@ -118,7 +120,7 @@ c.send(request.Id)
 
 ### 字段分组与构造初始化
 
-- **结构体字段按重要程度优先、逻辑关联性其次排序，并按职责分组，组间空一行。** 先放结构体核心职责直接依赖的字段，再放身份、上下文、缓存或派生状态等辅助字段；同一职责内的字段连续声明。字段排序不以类型、名称或字母顺序为依据。
+- **新结构体字段按重要程度优先、逻辑关联性其次排序，并按职责分组，组间空一行。** 先放结构体核心职责直接依赖的字段，再放身份、上下文、缓存或派生状态等辅助字段；同一职责内的字段连续声明。字段排序不以类型、名称或字母顺序为依据。重排已有结构体字段前，检查未命名字段字面量、序列化和反射顺序、内存布局及公开兼容性；不能确认无行为变化时保留原顺序。
 - **构造函数默认未导出**，除非其他包确实需要创建该类型，且公开构造入口符合最小可见性与 API 兼容要求。
 - **优先直接返回结构体字面量**，避免仅为返回值创建局部变量；仅在初始化字段需要引用正在构造的实例时，先创建实例、逐项赋值并返回该实例。不要使用 Go 命名返回值。
 - **构造初始化必须与字段声明的排序、分组完全一致。** 直接返回结构体字面量与创建实例后逐项赋值都遵循字段声明顺序，同组不空行，组间空一行；确保依赖在首次使用前完成初始化。
@@ -126,53 +128,45 @@ c.send(request.Id)
   从闭包迁移时，核对捕获值与字段读取的时机，保持回调行为。
 
 ```go
-// 公司仓储负责访问公司数据。
-type Company struct {
-	engine *xorm.Engine
+// 观测站保存采样器和刻度表。
+type observatory struct {
+	sampler *sampler
 
-	table *entity.Company
+	scale *scale
 }
 
-func newCompany(gd get.Database) *Company {
-	return &Company{
-		engine: gd.Engine,
+type sampler struct{}
+type scale struct{}
 
-		table: new(entity.Company),
+func newObservatory(sampler *sampler, scale *scale) *observatory {
+	return &observatory{
+		sampler: sampler,
+
+		scale: scale,
 	}
 }
 ```
 
 ```go
-// 配置控制器负责处理配置请求。
-type Configuration struct {
-	cc   *console.Configuration
-	time *callback.Time
+// 温室面板注册依赖当前实例的刷新回调。
+type greenhousePanel struct {
+	reader *greenhouseReader
 
-	gp core.StringParser[entity.Configuration, configuration.GetRsp]
-	dp core.StringParser[entity.Configuration, configuration.DeleteRsp]
+	onRefresh func()
 }
 
-func newConfiguration(cc *console.Configuration, time *callback.Time) *Configuration {
-	ctrl := new(Configuration)
-	ctrl.cc = cc
-	ctrl.time = time
+type greenhouseReader struct{}
 
-	ctrl.gp = core.NewStringParser[entity.Configuration, configuration.GetRsp]().Callback(ctrl.setResponse).Build()
-	ctrl.dp = core.NewStringParser[entity.Configuration, configuration.DeleteRsp]().Build()
+func newGreenhousePanel(reader *greenhouseReader) *greenhousePanel {
+	panel := new(greenhousePanel)
+	panel.reader = reader
 
-	return ctrl
+	panel.onRefresh = panel.refresh
+
+	return panel
 }
 
-func (c *Configuration) setResponse(
-	_ context.Context, from *entity.Configuration, rsp *configuration.GetRsp, _ ...string,
-) error {
-	rsp.Value = from.Value
-	if rsp.Value == nil {
-		rsp.Value = make(map[string]any)
-	}
-
-	return c.time.Set(&from.Model, &rsp.Time)
-}
+func (gp *greenhousePanel) refresh() {}
 ```
 
 ## 方法排序
@@ -289,39 +283,48 @@ func (tb *tileBatch) isCracked(item tile) bool {
   按契约将返回同一错误的条件合并，例如用 `||` 合并记录编号与账户不符的判断。所有失败条件均已覆盖时，末尾 `else` 直接设置成功结果。
 - 按目标方法的契约处理查询未命中和字段不匹配。纯重构保留各路径原有的返回值和错误。用户要求补齐错误时，复用项目已有的错误构造方法，并验证受影响路径的返回值和错误。
 
-下例的目标契约约定，查无记录返回 `Nodata`，记录编号或账户不符返回 `Nonownership`。
-原实现中查询未命中或记录编号不同会返回 `(nil, nil)`，采用此契约时这两条路径会返回对应错误。
+下例展示虚构的观测记录查询契约：查无记录返回“记录不存在”错误，记录编号或站点编号不符返回“记录归属不符”错误。重构时应保留目标方法原有契约；只有明确要求修复行为时才改变这些结果。
 
 ```go
-func (c *Configuration) getById(
+type observatoryRecord struct {
+	Id        uint64
+	StationId uint64
+	Kind      string
+}
+
+type observatoryStore struct{}
+
+func (os *observatoryStore) findRecord(
 	ctx context.Context,
-	id, account uint64,
-	typ constant.ConfigurationType,
-) (result *entity.Configuration, err error) {
-	if id == 0 || !c.matchesType(typ) {
+
+	id, stationId uint64, kind string,
+) (result *observatoryRecord, err error) {
+	if id == 0 || kind == "" {
 		return
 	}
 
-	configuration := new(entity.Configuration)
-	configuration.Id = id
-	configuration.Account = account
-	configuration.Type = typ
+	record := new(observatoryRecord)
+	record.Id = id
+	record.StationId = stationId
+	record.Kind = kind
 
-	if exists, ge := c.dc.Get(ctx, configuration); ge != nil {
-		err = c.error.GetData(c.name, id, ge)
+	if exists, fe := os.fetch(ctx, record); fe != nil {
+		err = fe
 	} else if !exists {
-		err = c.error.Nodata(c.name, id)
-	} else if configuration.Id != id || configuration.Account != account {
-		err = c.error.Nonownership(c.name, account, configuration.Account)
-	} else if typ != constant.ConfigurationTypeUnknown && configuration.Type != typ {
-		err = c.error.Exception(
-			"配置不符合要求", constant.CodeConfigurationTypeNotCorrect, field.New("type", configuration.Type),
-		)
+		err = errors.New("观测记录不存在")
+	} else if record.Id != id || record.StationId != stationId {
+		err = errors.New("观测记录不属于该站点")
+	} else if record.Kind != kind {
+		err = errors.New("观测记录类型不匹配")
 	} else {
-		result = configuration
+		result = record
 	}
 
 	return
+}
+
+func (os *observatoryStore) fetch(context.Context, *observatoryRecord) (bool, error) {
+	return false, nil
 }
 ```
 
@@ -338,8 +341,8 @@ func (c *Configuration) getById(
 
 ```go
 func (s *sensor) hasReading(ctx context.Context, name string) (present bool, err error) {
-	if readings, re := s.loadReadings(ctx); re != nil {
-		err = re
+	if readings, le := s.loadReadings(ctx); le != nil {
+		err = le
 	} else if value, exists := readings[name]; exists {
 		present, _ = value.(bool)
 	}
@@ -351,44 +354,49 @@ func (s *sensor) hasReading(ctx context.Context, name string) (present bool, err
 例如，类型不匹配时返回命名结果的零值，保留守卫分支并使用裸 `return`：
 
 ```go
-func (c *Configuration) Add(
-	ctx context.Context, configuration *entity.Configuration[bo.ContextConfig],
-) (affected int64, err error) {
-	if !c.matchesType(configuration.Type) {
+func (s *sensor) record(sample int) (stored int, err error) {
+	if sample < 0 {
 		return
 	}
 
-	configuration.Type = c.typ
-	affected, err = c.engine.Context(ctx).Table(c.table).Insert(configuration)
+	stored = sample
 
 	return
 }
 ```
 
-下面的方法在校验通过后才给 `event` 赋值，因此守卫分支返回空字符串。
+下面的方法校验标签后才赋值，因此守卫分支返回空字符串。
 
 ```go
-func (d *Direct) payloadEventType(payload map[string]json.RawMessage) (event string) {
-	kind := payload["type"]
+func (tb *tileBatch) parseLabel(raw []byte) (label string) {
 	decoded := ""
-	if len(kind) == 0 || json.Unmarshal(kind, &decoded) != nil || strings.ContainsAny(decoded, "\r\n") {
+	if len(raw) == 0 {
 		return
 	}
-	event = decoded
+
+	if ue := json.Unmarshal(raw, &decoded); ue != nil || strings.ContainsAny(decoded, "\r\n") {
+		return
+	}
+	label = decoded
 
 	return
 }
 ```
 
-`restoreCompletedTools` 先把 `restored` 初始化为 `data`。末尾仅在编码成功时更新它，并保留编码前对 `payload` 的写入。
+下面先将编码结果写入采样载荷，再仅在编码成功时更新命名结果。
 
 ```go
-payload["response"] = encodedResponse
-if encodedFrame, me := json.Marshal(payload); me == nil {
-	restored = string(encodedFrame)
-}
+func (sb *scoreBoard) encodeSample(
+	payload map[string] /* 采样字段 */ json.RawMessage /* 编码内容 */,
+	encodedSample json.RawMessage,
+) (frame string) {
+	payload["sample"] = encodedSample
+	if encodedFrame, me := json.Marshal(payload); me == nil {
+		frame = string(encodedFrame)
+	}
 
-return
+	return
+}
 ```
 
 ## 错误、资源与并发
@@ -402,7 +410,7 @@ return
 
 - **简单功能无需新增单元测试**，例如直接读写字段或不改变输入、输出和错误的薄转发。
   改动仅涉及简单功能且没有对应测试文件时，不创建占位文件。是否简单看行为，不看代码行数；输入校验、错误转换等仍须测试。
-- **需要测试的 Go 源码文件对应同目录下唯一的同名 `_test.go` 文件**，例如 `configuration.go` 对应 `configuration_test.go`。
+- **需要测试的 Go 源码文件对应同目录下唯一的同名 `_test.go` 文件**，例如 `reader.go` 对应 `reader_test.go`。
   同一源码文件的多个函数或方法共用该测试文件，不按函数拆分，也不把多个源码文件的测试合并到同一个文件。
 - 已有对应测试文件时，在原文件补充用例，不另建文件。覆盖改动涉及的成功、边界和错误路径；适合时使用表驱动测试。
   断言可观察结果和错误契约，不写空测试或无断言的占位用例。
@@ -417,6 +425,9 @@ return
 
 ## 版本记录
 
+版本号从 `0.0.1` 开始，每次从最右位加一。每位取值为 `0` 到 `9`，满十归零并向左进一位，例如 `0.0.9 → 0.1.0`、`0.9.9 → 1.0.0`。以下记录仅说明历史变更；如与正文不一致，以正文现行规则为准。
+
+- `0.3.12` 梳理规则优先级，明确参数固定位置及 API 兼容例外，补充结构体字段重排风险，并将示例限定为虚构代码。
 - `0.3.11` 规定方法参数和结构体字段按重要程度、逻辑关联性排序，并要求构造初始化与字段声明顺序一致。
 - `0.3.10` 要求避免短声明遮蔽命名错误结果，优先使用 `if` 初始化，并在 map 读取时检查键是否存在；补充虚构示例。
 - `0.3.9` 明确函数签名按参数的逻辑关联性分组，强相关参数不得因类型不同拆组，并替换为虚构示例。
@@ -425,7 +436,7 @@ return
 - `0.3.6` 规定 `if` 中的局部错误变量发生命名冲突时，逐字母扩展调用名称前缀。
 - `0.3.5` 规定 `if` 和 `else if` 初始化语句中的局部错误变量按调用名称的首字母加 `e` 命名，并同步更新示例。
 - `0.3.4` 规定项目自有 Go 标识符中的 `ID` 写作 `Id`，并同步更新示例。
-- `0.3.3` 规定查询结果的分支顺序和重复条件的化简方式，补充 `getByID` 示例并标明错误契约变更。
+- `0.3.3` 规定查询结果的分支顺序和重复条件的化简方式，补充查询示例并标明错误契约变更。
 - `0.3.2` 明确构造初始化须保留字段定义顺序和组间空行，补充结构体字面量示例和交付检查。
 - `0.3.1` 规定构造函数默认未导出，优先直接返回结构体字面量；仅字段需要引用当前实例时先创建实例再赋值，并禁止使用命名返回值。
 - `0.3.0` 规定签名参数分组超过两组时才在组间空行。
@@ -458,3 +469,7 @@ return
 - `0.0.3` 补充同一文件内按接收者分组的方法排序规则。
 - `0.0.2` 补充触发场景、重构流程、规则例外和验证步骤；去重 `nlreturn`，移除未在官方清单中列出的 `err13`。
 - `0.0.1` 初始版本。
+
+```
+
+```
